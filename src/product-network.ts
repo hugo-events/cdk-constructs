@@ -248,18 +248,20 @@ export class ProductNetwork extends Construct {
     );
 
     this.vpcId = vpc.ref;
-    const publish = (name: string, value: string | string[]) =>
-      typeof value === "string"
-        ? new ssm.StringParameter(this, name, { parameterName: name, stringValue: value })
-        : new ssm.StringListParameter(this, name, { parameterName: name, stringListValue: value });
-    const p = productNetworkParameters;
-    publish(p.vpcId, vpc.ref);
-    publish(p.availabilityZones, this.availabilityZones);
-    publish(p.publicSubnetIds, this.publicSubnetIds);
-    publish(p.publicRouteTableId, publicRouteTable.ref);
-    publish(p.privateSubnetIds, this.privateSubnetIds);
-    publish(p.privateRouteTableIds, this.privateRouteTableIds);
-    publish(p.natGatewayPublicIps, this.natGatewayPublicIps);
+    const published: Record<keyof typeof productNetworkParameters, string | string[]> = {
+      vpcId: vpc.ref,
+      availabilityZones: this.availabilityZones,
+      publicSubnetIds: this.publicSubnetIds,
+      publicRouteTableId: publicRouteTable.ref,
+      privateSubnetIds: this.privateSubnetIds,
+      privateRouteTableIds: this.privateRouteTableIds,
+      natGatewayPublicIps: this.natGatewayPublicIps,
+    };
+    for (const [key, value] of Object.entries(published) as [keyof typeof productNetworkParameters, string | string[]][]) {
+      const parameterName = productNetworkParameters[key];
+      if (typeof value === "string") new ssm.StringParameter(this, `${key}Parameter`, { parameterName, stringValue: value });
+      else new ssm.StringListParameter(this, `${key}Parameter`, { parameterName, stringListValue: value });
+    }
     // The literal, not the VPC's attribute: a consumer's rule on it needs no cross-stack reference.
     this.vpcCidrBlock = productNetworkCidr;
     this.publicRouteTableId = publicRouteTable.ref;
