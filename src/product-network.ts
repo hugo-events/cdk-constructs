@@ -1,5 +1,6 @@
 import * as cdk from "aws-cdk-lib";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
+import * as ssm from "aws-cdk-lib/aws-ssm";
 import { Construct } from "constructs";
 
 /**
@@ -16,6 +17,20 @@ export const productNetworkZones = [
 ] as const;
 
 export const productNetworkCidr = "172.31.0.0/16";
+
+/**
+ * The SSM parameters a ProductNetwork publishes itself in, and `ProductNetwork.lookupVpc` reads.
+ * `natGatewayPublicIps` holds the addresses customers allowlist; quriobot-api serves them.
+ */
+export const productNetworkParameters = {
+  vpcId: "/deployment/network/vpcId",
+  availabilityZones: "/deployment/network/availabilityZones",
+  publicSubnetIds: "/deployment/network/publicSubnetIds",
+  publicRouteTableId: "/deployment/network/publicRouteTableId",
+  privateSubnetIds: "/deployment/network/privateSubnetIds",
+  privateRouteTableIds: "/deployment/network/privateRouteTableIds",
+  natGatewayPublicIps: "/deployment/network/natGatewayPublicIps",
+} as const;
 
 export interface ProductNetworkProps {
   /** The prefix of the resources' Name tags. */
@@ -38,6 +53,46 @@ export interface ProductNetworkProps {
  * `cdk import` (production's was made by hand) and a refactor never replaces it.
  */
 export class ProductNetwork extends Construct {
+  /**
+   * The published network, declared from its parameters at synth: every id is a literal in the
+   * template, never a cross-stack reference. CloudFormation treats a literal that becomes an
+   * import of the same value as a change, and on a create-only property (a security group's
+   * VpcId, a domain's subnets) that is a replacement (checked with a change set, QB-4497). The
+   * private subnets carry the label "isolated" that the database proxy, the cache and the search
+   * domain have always selected them by; a VPC lookup in a service stack sees them as Private.
+   *
+   * In a new environment the parameters exist only once the network's stack has deployed: until
+   * then placeholders stand in and the reading stack carries an error, which refuses its deploy
+   * (the CLI checks the stacks it deploys) while the network's stack deploys on its own first.
+   */
+  static lookupVpc(scope: Construct, id: string): ec2.IVpc {
+    let unpublished = false;
+    const value = (name: string, placeholder: string) => {
+      const found = ssm.StringParameter.valueFromLookup(scope, name, placeholder);
+      unpublished ||= found === placeholder;
+      return found;
+    };
+    const list = (name: string, placeholder: string) =>
+      value(name, productNetworkZones.map(({ zone }) => `${placeholder}-${zone}`).join(",")).split(",");
+    const publicSubnetIds = list(productNetworkParameters.publicSubnetIds, "subnet-unpublished-public");
+    const publicRouteTableId = value(productNetworkParameters.publicRouteTableId, "rtb-unpublished-public");
+    const vpc = ec2.Vpc.fromVpcAttributes(scope, id, {
+      vpcId: value(productNetworkParameters.vpcId, "vpc-unpublished"),
+      availabilityZones: list(productNetworkParameters.availabilityZones, "unpublished"),
+      vpcCidrBlock: productNetworkCidr,
+      publicSubnetIds,
+      publicSubnetRouteTableIds: publicSubnetIds.map(() => publicRouteTableId),
+      isolatedSubnetIds: list(productNetworkParameters.privateSubnetIds, "subnet-unpublished-private"),
+      isolatedSubnetRouteTableIds: list(productNetworkParameters.privateRouteTableIds, "rtb-unpublished-private"),
+    });
+    if (unpublished) {
+      cdk.Annotations.of(scope).addError(
+        "The network is not published in this account yet: deploy the stack holding its ProductNetwork on its own first",
+      );
+    }
+    return vpc;
+  }
+
   readonly vpcId: string;
   readonly vpcCidrBlock: string;
   /** In `productNetworkZones` order, as the subnet lists below. */
@@ -193,6 +248,18 @@ export class ProductNetwork extends Construct {
     );
 
     this.vpcId = vpc.ref;
+    const publish = (name: string, value: string | string[]) =>
+      typeof value === "string"
+        ? new ssm.StringParameter(this, name, { parameterName: name, stringValue: value })
+        : new ssm.StringListParameter(this, name, { parameterName: name, stringListValue: value });
+    const p = productNetworkParameters;
+    publish(p.vpcId, vpc.ref);
+    publish(p.availabilityZones, this.availabilityZones);
+    publish(p.publicSubnetIds, this.publicSubnetIds);
+    publish(p.publicRouteTableId, publicRouteTable.ref);
+    publish(p.privateSubnetIds, this.privateSubnetIds);
+    publish(p.privateRouteTableIds, this.privateRouteTableIds);
+    publish(p.natGatewayPublicIps, this.natGatewayPublicIps);
     // The literal, not the VPC's attribute: a consumer's rule on it needs no cross-stack reference.
     this.vpcCidrBlock = productNetworkCidr;
     this.publicRouteTableId = publicRouteTable.ref;

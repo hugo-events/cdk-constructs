@@ -1,6 +1,7 @@
 import * as cdk from "aws-cdk-lib";
-import { Match, Template } from "aws-cdk-lib/assertions";
-import { ProductNetwork } from "../src/product-network";
+import * as ec2 from "aws-cdk-lib/aws-ec2";
+import { Annotations, Match, Template } from "aws-cdk-lib/assertions";
+import { ProductNetwork, productNetworkParameters } from "../src/product-network";
 
 // QB-4497: one network for every environment of Quriobot and Hugo, its outbound traffic leaving
 // from a fixed address per zone that customers allowlist.
@@ -23,6 +24,12 @@ const perZone = [
   "PublicSubnet", "PublicSubnet%RouteTableAssociation", "NatAddress", "NatGateway",
   "PrivateSubnet", "PrivateRouteTable", "PrivateNatRoute", "PrivateSubnet%RouteTableAssociation",
 ];
+
+// The network's own resources; the parameters it publishes come and go with their stack.
+const networkResources = (template: Template) =>
+  Object.fromEntries(
+    Object.entries(template.toJSON().Resources as Record<string, any>).filter(([, r]) => r.Type !== "AWS::SSM::Parameter"),
+  );
 
 describe("ProductNetwork", () => {
   const { stack, network, template } = networkWith(cdk.RemovalPolicy.RETAIN);
@@ -126,11 +133,11 @@ describe("ProductNetwork", () => {
   });
 
   test("the removal policy given applies to every resource: retained where addresses are published", () => {
-    for (const resource of Object.values(template.toJSON().Resources as Record<string, any>)) {
+    for (const resource of Object.values(networkResources(template))) {
       expect(resource.DeletionPolicy).toBe("Retain");
       expect(resource.UpdateReplacePolicy).toBe("Retain");
     }
-    const destroyed = networkWith(cdk.RemovalPolicy.DESTROY).template.toJSON().Resources as Record<string, any>;
+    const destroyed = networkResources(networkWith(cdk.RemovalPolicy.DESTROY).template);
     for (const resource of Object.values(destroyed)) {
       expect(resource.DeletionPolicy).toBe("Delete");
     }
@@ -142,15 +149,74 @@ describe("ProductNetwork", () => {
       "NetworkPublicRouteTable", "NetworkPublicInternetRoute", "NetworkS3Endpoint",
       ...production.flatMap(({ Z }) => perZone.map((id) => `Network${id.includes("%") ? id.replace("%", Z) : id + Z}`)),
     ].sort();
-    expect(Object.keys(template.toJSON().Resources).sort()).toEqual(expected);
+    expect(Object.keys(networkResources(template)).sort()).toEqual(expected);
     const app = new cdk.App();
     const stack = new cdk.Stack(app, "Other", { env: { account: "111111111111", region: "eu-west-1" } });
     new ProductNetwork(stack, "SomethingElse", { name: "x", removalPolicy: cdk.RemovalPolicy.RETAIN });
-    expect(Object.keys(Template.fromStack(stack).toJSON().Resources).sort()).toEqual(Object.keys(template.toJSON().Resources).sort());
+    expect(Object.keys(networkResources(Template.fromStack(stack))).sort()).toEqual(expected);
   });
 
   test("an environment-agnostic stack is refused: the zones are named from the region", () => {
     const stack = new cdk.Stack(new cdk.App(), "Agnostic");
     expect(() => new ProductNetwork(stack, "Network", { name: "x", removalPolicy: cdk.RemovalPolicy.RETAIN })).toThrow(/concrete region/);
+  });
+
+  test("publishes itself in the parameters every other stack reads it from", () => {
+    const refs = (id: string) => production.map(({ Z }) => ({ Ref: `Network${id}${Z}` }));
+    const expected: Record<string, unknown> = {
+      [productNetworkParameters.vpcId]: { Ref: "NetworkVpc" },
+      [productNetworkParameters.availabilityZones]: "eu-west-1b,eu-west-1c,eu-west-1a",
+      [productNetworkParameters.publicSubnetIds]: { "Fn::Join": [",", refs("PublicSubnet")] },
+      [productNetworkParameters.publicRouteTableId]: { Ref: "NetworkPublicRouteTable" },
+      [productNetworkParameters.privateSubnetIds]: { "Fn::Join": [",", refs("PrivateSubnet")] },
+      [productNetworkParameters.privateRouteTableIds]: { "Fn::Join": [",", refs("PrivateRouteTable")] },
+      [productNetworkParameters.natGatewayPublicIps]: { "Fn::Join": [",", refs("NatAddress")] },
+    };
+    const published = Object.fromEntries(
+      Object.values(template.findResources("AWS::SSM::Parameter")).map((r) => [r.Properties.Name, r.Properties.Value]),
+    );
+    expect(published).toEqual(expected);
+  });
+});
+
+// Every stack that uses the network reads it from the published parameters at synth, so its
+// template holds the ids themselves: a reference to the network's resources, even within one
+// stack, would replace any adopted resource whose create-only property names the VPC or a subnet
+// (a change set shows it, QB-4497).
+describe("ProductNetwork.lookupVpc", () => {
+  const env = { account: "111111111111", region: "eu-west-1" };
+  const published: Record<string, string> = {
+    [productNetworkParameters.vpcId]: "vpc-1",
+    [productNetworkParameters.availabilityZones]: "eu-west-1b,eu-west-1c,eu-west-1a",
+    [productNetworkParameters.publicSubnetIds]: "subnet-pb,subnet-pc,subnet-pa",
+    [productNetworkParameters.publicRouteTableId]: "rtb-p",
+    [productNetworkParameters.privateSubnetIds]: "subnet-qb,subnet-qc,subnet-qa",
+    [productNetworkParameters.privateRouteTableIds]: "rtb-qb,rtb-qc,rtb-qa",
+  };
+  const lookup = (values: Record<string, string>) => {
+    const context = Object.fromEntries(
+      Object.entries(values).map(([name, value]) => [`ssm:account=${env.account}:parameterName=${name}:region=${env.region}`, value]),
+    );
+    const stack = new cdk.Stack(new cdk.App({ context }), "Reader", { env });
+    return { stack, vpc: ProductNetwork.lookupVpc(stack, "Vpc") };
+  };
+
+  test("declares the published network with its ids written out, each subnet in its zone and on its table", () => {
+    const { stack, vpc } = lookup(published);
+    expect(vpc.vpcId).toBe("vpc-1");
+    expect(vpc.vpcCidrBlock).toBe("172.31.0.0/16");
+    const rows = (subnets: ec2.ISubnet[]) => subnets.map((s) => [s.subnetId, s.availabilityZone, s.routeTable.routeTableId]);
+    expect(rows(vpc.publicSubnets)).toEqual([
+      ["subnet-pb", "eu-west-1b", "rtb-p"], ["subnet-pc", "eu-west-1c", "rtb-p"], ["subnet-pa", "eu-west-1a", "rtb-p"],
+    ]);
+    expect(rows(vpc.isolatedSubnets)).toEqual([
+      ["subnet-qb", "eu-west-1b", "rtb-qb"], ["subnet-qc", "eu-west-1c", "rtb-qc"], ["subnet-qa", "eu-west-1a", "rtb-qa"],
+    ]);
+    Annotations.fromStack(stack).hasNoError("*", Match.anyValue());
+  });
+
+  test("refuses the reading stack's deploy until the network is published", () => {
+    const { [productNetworkParameters.privateRouteTableIds]: _missing, ...partial } = published;
+    Annotations.fromStack(lookup(partial).stack).hasError("*", Match.stringLikeRegexp("not published"));
   });
 });

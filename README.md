@@ -46,27 +46,29 @@ everything in the private subnets reaches the internet from three fixed addresse
 out when another fails. An S3 gateway endpoint on the private tables keeps S3 traffic off the
 gateways.
 
+It publishes its ids in SSM parameters (`productNetworkParameters`, under `/deployment/network/`),
+and every stack that uses the network, the network's own app included, declares it from them with
+`ProductNetwork.lookupVpc`. The ids are then written out in those templates: a reference to the
+network's resources would make CloudFormation replace any existing resource whose create-only
+property (a security group's VPC, a domain's subnets) names them, even within one stack.
+
 ```ts
 import { ProductNetwork } from "@hugo-events/cdk-constructs";
 
-const network = new ProductNetwork(this, "Network", {
-  name: "quriobot",
-  removalPolicy: environment === "production" ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
-});
-ec2.Vpc.fromVpcAttributes(this, "VPC", {
-  vpcId: network.vpcId,
-  vpcCidrBlock: network.vpcCidrBlock,
-  availabilityZones: network.availabilityZones,
-  publicSubnetIds: network.publicSubnetIds,
-  publicSubnetRouteTableIds: network.publicSubnetIds.map(() => network.publicRouteTableId),
-  privateSubnetIds: network.privateSubnetIds,
-  privateSubnetRouteTableIds: network.privateRouteTableIds,
-});
+// In the network's own stack:
+new ProductNetwork(networkStack, "Network", { name: "platform", removalPolicy: cdk.RemovalPolicy.RETAIN });
+
+// Wherever it is used:
+const vpc = ProductNetwork.lookupVpc(this, "VPC"); // private subnets are its isolatedSubnets
 ```
 
 Its resources are L1s with fixed logical ids (`Network…`), whatever the construct's id, so a network
 made by hand can be adopted by `cdk import` and a refactor never replaces one. The stack needs a
 concrete region: the zones are named from it.
+
+In a new account the parameters exist only after the network's stack has deployed: a stack that
+reads them before then carries an error that refuses its deploy, so deploy the network's stack on
+its own first (`cdk deploy <its stack>`).
 
 ## Installing
 
