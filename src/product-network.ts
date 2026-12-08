@@ -1,4 +1,5 @@
 import * as cdk from "aws-cdk-lib";
+import * as cxschema from "aws-cdk-lib/cloud-assembly-schema";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ssm from "aws-cdk-lib/aws-ssm";
 import { Construct } from "constructs";
@@ -6,9 +7,9 @@ import { Construct } from "constructs";
 /**
  * One zone of the network: its availability zone's letter and its two /20s. Production's layout
  * (the account's default VPC vpc-14d40371 and the three private /20s added to it by hand), in
- * production's zone order (b, c, a), which the published subnet
- * lists and every consumer pair with their zones BY INDEX. Every environment uses the same
- * layout: each runs in its own account, so the ranges never meet.
+ * production's zone order (b, c, a): the published subnet lists, and every consumer, pair subnets
+ * with zones by this index. Every environment uses the same layout: each runs in its own account,
+ * so the ranges never meet.
  */
 export const productNetworkZones = [
   { zone: "b", publicCidr: "172.31.32.0/20", privateCidr: "172.31.48.0/20" },
@@ -58,39 +59,37 @@ export class ProductNetwork extends Construct {
    * template, never a cross-stack reference. CloudFormation treats a literal that becomes an
    * import of the same value as a change, and on a create-only property (a security group's
    * VpcId, a domain's subnets) that is a replacement (checked with a change set, QB-4497). The
-   * private subnets carry the label "isolated" that the database proxy, the cache and the search
-   * domain have always selected them by; a VPC lookup in a service stack sees them as Private.
+   * private subnets carry the label "isolated", which the database proxy, the cache and the search
+   * domain select them by; a VPC lookup in a service stack sees them as Private.
    *
-   * In a new environment the parameters exist only once the network's stack has deployed: until
-   * then placeholders stand in and the reading stack carries an error, which refuses its deploy
-   * (the CLI checks the stacks it deploys) while the network's stack deploys on its own first.
+   * In a new account the parameters exist only once the network's stack has deployed. Until then
+   * the CLI's failed lookup becomes an error on the reading stack, which refuses that stack's
+   * deploy and is never cached in `cdk.context.json`; the network's stack deploys on its own first.
    */
   static lookupVpc(scope: Construct, id: string): ec2.IVpc {
-    let unpublished = false;
-    const value = (name: string, placeholder: string) => {
-      const found = ssm.StringParameter.valueFromLookup(scope, name, placeholder);
-      unpublished ||= found === placeholder;
-      return found;
-    };
-    const list = (name: string, placeholder: string) =>
-      value(name, productNetworkZones.map(({ zone }) => `${placeholder}-${zone}`).join(",")).split(",");
-    const publicSubnetIds = list(productNetworkParameters.publicSubnetIds, "subnet-unpublished-public");
-    const publicRouteTableId = value(productNetworkParameters.publicRouteTableId, "rtb-unpublished-public");
-    const vpc = ec2.Vpc.fromVpcAttributes(scope, id, {
-      vpcId: value(productNetworkParameters.vpcId, "vpc-unpublished"),
-      availabilityZones: list(productNetworkParameters.availabilityZones, "unpublished"),
+    // StringParameter.valueFromLookup's own call, with a stand-in per zone for the lists: when
+    // only some lookups fail, the lists still pair, so the error lands on this stack instead of
+    // failing the whole app. Required (no default), so a failed lookup is never cached.
+    const value = (name: string, dummyValue = `dummy-value-for-${name}`): string =>
+      cdk.ContextProvider.getValue(scope, {
+        provider: cxschema.ContextProvider.SSM_PARAMETER_PROVIDER,
+        props: { parameterName: name },
+        dummyValue,
+        mustExist: true,
+      }).value;
+    const list = (name: string) =>
+      value(name, productNetworkZones.map(({ zone }) => `dummy-value-for-${name}-${zone}`).join(",")).split(",");
+    const publicSubnetIds = list(productNetworkParameters.publicSubnetIds);
+    const publicRouteTableId = value(productNetworkParameters.publicRouteTableId);
+    return ec2.Vpc.fromVpcAttributes(scope, id, {
+      vpcId: value(productNetworkParameters.vpcId),
+      availabilityZones: list(productNetworkParameters.availabilityZones),
       vpcCidrBlock: productNetworkCidr,
       publicSubnetIds,
       publicSubnetRouteTableIds: publicSubnetIds.map(() => publicRouteTableId),
-      isolatedSubnetIds: list(productNetworkParameters.privateSubnetIds, "subnet-unpublished-private"),
-      isolatedSubnetRouteTableIds: list(productNetworkParameters.privateRouteTableIds, "rtb-unpublished-private"),
+      isolatedSubnetIds: list(productNetworkParameters.privateSubnetIds),
+      isolatedSubnetRouteTableIds: list(productNetworkParameters.privateRouteTableIds),
     });
-    if (unpublished) {
-      cdk.Annotations.of(scope).addError(
-        "The network is not published in this account yet: deploy the stack holding its ProductNetwork on its own first",
-      );
-    }
-    return vpc;
   }
 
   readonly vpcId: string;
@@ -259,8 +258,12 @@ export class ProductNetwork extends Construct {
     };
     for (const [key, value] of Object.entries(published) as [keyof typeof productNetworkParameters, string | string[]][]) {
       const parameterName = productNetworkParameters[key];
-      if (typeof value === "string") new ssm.StringParameter(this, `${key}Parameter`, { parameterName, stringValue: value });
-      else new ssm.StringListParameter(this, `${key}Parameter`, { parameterName, stringListValue: value });
+      const parameter =
+        typeof value === "string"
+          ? new ssm.StringParameter(this, `${key}Parameter`, { parameterName, stringValue: value })
+          : new ssm.StringListParameter(this, `${key}Parameter`, { parameterName, stringListValue: value });
+      // Pinned and kept like the rest: quriobot-api's tasks read the addresses at start.
+      pin(parameter.node.defaultChild as ssm.CfnParameter, `${key[0].toUpperCase()}${key.slice(1)}Parameter`);
     }
     // The literal, not the VPC's attribute: a consumer's rule on it needs no cross-stack reference.
     this.vpcCidrBlock = productNetworkCidr;

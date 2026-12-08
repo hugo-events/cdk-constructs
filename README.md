@@ -66,9 +66,10 @@ Its resources are L1s with fixed logical ids (`Network…`), whatever the constr
 made by hand can be adopted by `cdk import` and a refactor never replaces one. The stack needs a
 concrete region: the zones are named from it.
 
-In a new account the parameters exist only after the network's stack has deployed: a stack that
-reads them before then carries an error that refuses its deploy, so deploy the network's stack on
-its own first (`cdk deploy <its stack>`).
+In a new account the parameters exist only after the network's stack has deployed. Until then
+each stack that reads them carries the CLI's lookup error, which refuses that stack's deploy and is
+never cached in `cdk.context.json`: deploy the network's stack on its own first
+(`cdk deploy <its stack>`), then the rest.
 
 ## Installing
 

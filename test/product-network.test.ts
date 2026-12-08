@@ -25,11 +25,7 @@ const perZone = [
   "PrivateSubnet", "PrivateRouteTable", "PrivateNatRoute", "PrivateSubnet%RouteTableAssociation",
 ];
 
-// The network's own resources; the parameters it publishes come and go with their stack.
-const networkResources = (template: Template) =>
-  Object.fromEntries(
-    Object.entries(template.toJSON().Resources as Record<string, any>).filter(([, r]) => r.Type !== "AWS::SSM::Parameter"),
-  );
+const networkResources = (template: Template) => template.toJSON().Resources as Record<string, any>;
 
 describe("ProductNetwork", () => {
   const { stack, network, template } = networkWith(cdk.RemovalPolicy.RETAIN);
@@ -147,6 +143,8 @@ describe("ProductNetwork", () => {
     const expected = [
       "NetworkVpc", "NetworkInternetGateway", "NetworkInternetGatewayAttachment",
       "NetworkPublicRouteTable", "NetworkPublicInternetRoute", "NetworkS3Endpoint",
+      ...["VpcId", "AvailabilityZones", "PublicSubnetIds", "PublicRouteTableId", "PrivateSubnetIds",
+        "PrivateRouteTableIds", "NatGatewayPublicIps"].map((p) => `Network${p}Parameter`),
       ...production.flatMap(({ Z }) => perZone.map((id) => `Network${id.includes("%") ? id.replace("%", Z) : id + Z}`)),
     ].sort();
     expect(Object.keys(networkResources(template)).sort()).toEqual(expected);
@@ -176,17 +174,22 @@ describe("ProductNetwork", () => {
 
   test("publishes itself in the parameters every other stack reads it from", () => {
     const refs = (id: string) => production.map(({ Z }) => ({ Ref: `Network${id}${Z}` }));
+    const list = (value: unknown) => ({ Type: "StringList", Value: value });
+    const string = (value: unknown) => ({ Type: "String", Value: value });
     const expected: Record<string, unknown> = {
-      [productNetworkParameters.vpcId]: { Ref: "NetworkVpc" },
-      [productNetworkParameters.availabilityZones]: "eu-west-1b,eu-west-1c,eu-west-1a",
-      [productNetworkParameters.publicSubnetIds]: { "Fn::Join": [",", refs("PublicSubnet")] },
-      [productNetworkParameters.publicRouteTableId]: { Ref: "NetworkPublicRouteTable" },
-      [productNetworkParameters.privateSubnetIds]: { "Fn::Join": [",", refs("PrivateSubnet")] },
-      [productNetworkParameters.privateRouteTableIds]: { "Fn::Join": [",", refs("PrivateRouteTable")] },
-      [productNetworkParameters.natGatewayPublicIps]: { "Fn::Join": [",", refs("NatAddress")] },
+      [productNetworkParameters.vpcId]: string({ Ref: "NetworkVpc" }),
+      [productNetworkParameters.availabilityZones]: list("eu-west-1b,eu-west-1c,eu-west-1a"),
+      [productNetworkParameters.publicSubnetIds]: list({ "Fn::Join": [",", refs("PublicSubnet")] }),
+      [productNetworkParameters.publicRouteTableId]: string({ Ref: "NetworkPublicRouteTable" }),
+      [productNetworkParameters.privateSubnetIds]: list({ "Fn::Join": [",", refs("PrivateSubnet")] }),
+      [productNetworkParameters.privateRouteTableIds]: list({ "Fn::Join": [",", refs("PrivateRouteTable")] }),
+      [productNetworkParameters.natGatewayPublicIps]: list({ "Fn::Join": [",", refs("NatAddress")] }),
     };
     const published = Object.fromEntries(
-      Object.values(template.findResources("AWS::SSM::Parameter")).map((r) => [r.Properties.Name, r.Properties.Value]),
+      Object.values(template.findResources("AWS::SSM::Parameter")).map((r) => [
+        r.Properties.Name,
+        { Type: r.Properties.Type, Value: r.Properties.Value },
+      ]),
     );
     expect(published).toEqual(expected);
   });
@@ -228,8 +231,22 @@ describe("ProductNetwork.lookupVpc", () => {
     Annotations.fromStack(stack).hasNoError("*", Match.anyValue());
   });
 
-  test("refuses the reading stack's deploy until the network is published", () => {
-    const { [productNetworkParameters.privateRouteTableIds]: _missing, ...partial } = published;
-    Annotations.fromStack(lookup(partial).stack).hasError("*", Match.stringLikeRegexp("not published"));
+  test("every lookup is required, so the CLI never caches a stand-in for a missing parameter", () => {
+    const app = new cdk.App();
+    ProductNetwork.lookupVpc(new cdk.Stack(app, "Reader", { env }), "Vpc");
+    const missing = app.synth().manifest.missing ?? [];
+    expect(missing.map((m) => [m.props.parameterName, m.props.ignoreErrorOnMissingContext]).sort()).toEqual(
+      Object.values(productNetworkParameters)
+        .filter((name) => name !== productNetworkParameters.natGatewayPublicIps)
+        .map((name) => [name, false])
+        .sort(),
+    );
+  });
+
+  test("a failed lookup (the network not yet published) is an error on the reading stack alone", () => {
+    // What the CLI puts in the context when a lookup fails: transient, so never saved.
+    const failed = { $providerError: "SSM parameter not available", $dontSaveContext: true };
+    const { stack } = lookup({ ...published, [productNetworkParameters.privateRouteTableIds]: failed as unknown as string });
+    Annotations.fromStack(stack).hasError("*", Match.stringLikeRegexp("SSM parameter not available"));
   });
 });
