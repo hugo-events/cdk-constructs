@@ -36,13 +36,45 @@ itself, such as a cross-account secret's KMS key.
 The handler is bundled with its dependencies when the package is built
 (`lib/transloadit-credential/handler/index.mjs`), so a consumer needs neither esbuild nor the SDK.
 
+### `ProductNetwork` (QB-4497)
+
+The network of Quriobot and Hugo, the same in every environment: a VPC (172.31.0.0/16) with a public
+and a private /20 in each of three zones (production's layout, in its zone order b, c, a), and in
+each zone a NAT gateway with its own Elastic IP that the zone's private subnet leaves through. So
+everything in the private subnets reaches the internet from three fixed addresses
+(`natGatewayPublicIps`, published to customers for their allowlists), and each zone keeps its way
+out when another fails. An S3 gateway endpoint on the private tables keeps S3 traffic off the
+gateways.
+
+```ts
+import { ProductNetwork } from "@hugo-events/cdk-constructs";
+
+const network = new ProductNetwork(this, "Network", {
+  name: "quriobot",
+  removalPolicy: environment === "production" ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
+});
+ec2.Vpc.fromVpcAttributes(this, "VPC", {
+  vpcId: network.vpcId,
+  vpcCidrBlock: network.vpcCidrBlock,
+  availabilityZones: network.availabilityZones,
+  publicSubnetIds: network.publicSubnetIds,
+  publicSubnetRouteTableIds: network.publicSubnetIds.map(() => network.publicRouteTableId),
+  privateSubnetIds: network.privateSubnetIds,
+  privateSubnetRouteTableIds: network.privateRouteTableIds,
+});
+```
+
+Its resources are L1s with fixed logical ids (`Network…`), whatever the construct's id, so a network
+made by hand can be adopted by `cdk import` and a refactor never replaces one. The stack needs a
+concrete region: the zones are named from it.
+
 ## Installing
 
 Each version is the `npm pack` tarball attached to its GitHub release. The repository is public,
 so installing needs no token:
 
 ```sh
-npm install https://github.com/hugo-events/cdk-constructs/releases/download/v1.0.1/hugo-events-cdk-constructs-1.0.1.tgz
+npm install https://github.com/hugo-events/cdk-constructs/releases/download/v1.1.0/hugo-events-cdk-constructs-1.1.0.tgz
 ```
 
 The lockfile pins the tarball's integrity. To upgrade, install the next release's URL.
