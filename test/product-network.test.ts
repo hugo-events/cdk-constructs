@@ -161,6 +161,19 @@ describe("ProductNetwork", () => {
     expect(() => new ProductNetwork(stack, "Network", { name: "x", removalPolicy: cdk.RemovalPolicy.RETAIN })).toThrow(/concrete region/);
   });
 
+  test("the parameter names are the ones quriobot-api and hugo-infrastructure read", () => {
+    // Literal: another repo reads each name, so a rename here must fail a test, not production.
+    expect(productNetworkParameters).toEqual({
+      vpcId: "/deployment/network/vpcId",
+      availabilityZones: "/deployment/network/availabilityZones",
+      publicSubnetIds: "/deployment/network/publicSubnetIds",
+      publicRouteTableId: "/deployment/network/publicRouteTableId",
+      privateSubnetIds: "/deployment/network/privateSubnetIds",
+      privateRouteTableIds: "/deployment/network/privateRouteTableIds",
+      natGatewayPublicIps: "/deployment/network/natGatewayPublicIps",
+    });
+  });
+
   test("publishes itself in the parameters every other stack reads it from", () => {
     const refs = (id: string) => production.map(({ Z }) => ({ Ref: `Network${id}${Z}` }));
     const expected: Record<string, unknown> = {
