@@ -4,7 +4,8 @@ import { Construct } from "constructs";
 
 /**
  * One zone of the network: its availability zone's letter and its two /20s. Production's layout
- * (vpc-14d40371, made in 2021), in production's zone order (b, c, a), which the published subnet
+ * (the account's default VPC vpc-14d40371 and the three private /20s added to it by hand), in
+ * production's zone order (b, c, a), which the published subnet
  * lists and every consumer pair with their zones BY INDEX. Every environment uses the same
  * layout: each runs in its own account, so the ranges never meet.
  */
