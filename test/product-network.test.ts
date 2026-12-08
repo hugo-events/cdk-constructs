@@ -235,7 +235,8 @@ describe("ProductNetwork.lookupVpc", () => {
     const app = new cdk.App();
     ProductNetwork.lookupVpc(new cdk.Stack(app, "Reader", { env }), "Vpc");
     const missing = app.synth().manifest.missing ?? [];
-    expect(missing.map((m) => [m.props.parameterName, m.props.ignoreErrorOnMissingContext]).sort()).toEqual(
+    const props = missing.map((m) => m.props as { parameterName?: string; ignoreErrorOnMissingContext?: boolean });
+    expect(props.map((p) => [p.parameterName, p.ignoreErrorOnMissingContext]).sort()).toEqual(
       Object.values(productNetworkParameters)
         .filter((name) => name !== productNetworkParameters.natGatewayPublicIps)
         .map((name) => [name, false])
