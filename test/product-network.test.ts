@@ -104,6 +104,30 @@ describe("ProductNetwork", () => {
     });
   });
 
+  test("an SQS interface endpoint with private DNS in the three private subnets, reachable from the network on 443 only", () => {
+    const endpoints = Object.values(template.findResources("AWS::EC2::VPCEndpoint", { Properties: { VpcEndpointType: "Interface" } }));
+    expect(endpoints).toHaveLength(1);
+    expect(endpoints[0].Properties).toEqual({
+      VpcId: { Ref: "NetworkVpc" },
+      ServiceName: "com.amazonaws.eu-west-1.sqs",
+      VpcEndpointType: "Interface",
+      PrivateDnsEnabled: true,
+      SubnetIds: production.map(({ Z }) => ({ Ref: `NetworkPrivateSubnet${Z}` })),
+      SecurityGroupIds: [{ "Fn::GetAtt": ["NetworkSqsEndpointSecurityGroup", "GroupId"] }],
+      Tags: [{ Key: "Name", Value: "test-sqs-endpoint" }],
+    });
+    const groups = template.findResources("AWS::EC2::SecurityGroup");
+    expect(Object.keys(groups)).toEqual(["NetworkSqsEndpointSecurityGroup"]);
+    const group = groups.NetworkSqsEndpointSecurityGroup.Properties;
+    expect(group.VpcId).toEqual({ Ref: "NetworkVpc" });
+    expect(group.SecurityGroupIngress).toEqual([
+      { IpProtocol: "tcp", FromPort: 443, ToPort: 443, CidrIp: "172.31.0.0/16", Description: expect.any(String) },
+    ]);
+    expect(group.SecurityGroupEgress).toEqual([
+      { IpProtocol: "icmp", FromPort: 252, ToPort: 86, CidrIp: "255.255.255.255/32", Description: expect.any(String) },
+    ]);
+  });
+
   test("the published addresses are the three gateways' Elastic IPs, tagged against release", () => {
     expect(network.natGatewayPublicIps.map(resolve)).toEqual(production.map(({ Z }) => ({ Ref: `NetworkNatAddress${Z}` })));
     template.resourcePropertiesCountIs(
@@ -143,6 +167,7 @@ describe("ProductNetwork", () => {
     const expected = [
       "NetworkVpc", "NetworkInternetGateway", "NetworkInternetGatewayAttachment",
       "NetworkPublicRouteTable", "NetworkPublicInternetRoute", "NetworkS3Endpoint",
+      "NetworkSqsEndpoint", "NetworkSqsEndpointSecurityGroup",
       ...["VpcId", "AvailabilityZones", "PublicSubnetIds", "PublicRouteTableId", "PrivateSubnetIds",
         "PrivateRouteTableIds", "NatGatewayPublicIps"].map((p) => `Network${p}Parameter`),
       ...production.flatMap(({ Z }) => perZone.map((id) => `Network${id.includes("%") ? id.replace("%", Z) : id + Z}`)),

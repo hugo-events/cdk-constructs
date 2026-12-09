@@ -48,7 +48,8 @@ export interface ProductNetworkProps {
  * and a private subnet in each of three zones, and in each zone a NAT gateway with its own Elastic
  * IP, which the zone's private subnet leaves through. Outbound traffic of anything in the private
  * subnets therefore comes from three fixed addresses (`natGatewayPublicIps`), and each zone keeps
- * its way out when another zone fails. An S3 gateway endpoint keeps S3 traffic off the gateways.
+ * its way out when another zone fails. An S3 gateway endpoint keeps S3 traffic off the gateways,
+ * and an SQS interface endpoint keeps queue traffic off them.
  *
  * Declared as L1 resources with fixed logical ids, so an existing network can be adopted by
  * `cdk import` (production's was made by hand) and a refactor never replaces it.
@@ -244,6 +245,37 @@ export class ProductNetwork extends Construct {
         routeTableIds: this.privateRouteTableIds,
       }),
       "S3Endpoint",
+    );
+
+    // Private DNS answers sqs.<region>.amazonaws.com with the endpoint's addresses in each zone;
+    // the legacy <region>.queue.amazonaws.com is not covered and still leaves through the gateways.
+    const sqsSecurityGroup = pin(
+      new ec2.CfnSecurityGroup(this, "SqsEndpointSecurityGroup", {
+        vpcId: vpc.ref,
+        groupDescription: "SQS endpoint: HTTPS from the network",
+        securityGroupIngress: [
+          { ipProtocol: "tcp", fromPort: 443, toPort: 443, cidrIp: productNetworkCidr, description: "HTTPS from the network" },
+        ],
+        // The endpoint only answers, so nothing leaves it: CDK's own rule for "no outbound", as a
+        // group without one is given allow-all.
+        securityGroupEgress: [
+          { ipProtocol: "icmp", fromPort: 252, toPort: 86, cidrIp: "255.255.255.255/32", description: "Disallow all traffic" },
+        ],
+        tags: named("sqs-endpoint"),
+      }),
+      "SqsEndpointSecurityGroup",
+    );
+    pin(
+      new ec2.CfnVPCEndpoint(this, "SqsEndpoint", {
+        vpcId: vpc.ref,
+        serviceName: `com.amazonaws.${region}.sqs`,
+        vpcEndpointType: "Interface",
+        privateDnsEnabled: true,
+        subnetIds: this.privateSubnetIds,
+        securityGroupIds: [sqsSecurityGroup.attrGroupId],
+        tags: named("sqs-endpoint"),
+      }),
+      "SqsEndpoint",
     );
 
     this.vpcId = vpc.ref;
