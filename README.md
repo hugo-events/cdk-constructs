@@ -44,7 +44,10 @@ each zone a NAT gateway with its own Elastic IP that the zone's private subnet l
 everything in the private subnets reaches the internet from three fixed addresses
 (`natGatewayPublicIps`, published to customers for their allowlists), and each zone keeps its way
 out when another fails. An S3 gateway endpoint on the private tables keeps S3 traffic off the
-gateways.
+gateways, and an SQS interface endpoint in the private subnets (private DNS, HTTPS from the network
+only) keeps queue traffic off them: `sqs.<region>.amazonaws.com` resolves to it inside the network.
+The legacy `<region>.queue.amazonaws.com` name is not covered by private DNS and still leaves
+through the gateways, so queue URLs use the `sqs.` host.
 
 It publishes its ids in SSM parameters (`productNetworkParameters`, under `/deployment/network/`),
 and every stack that uses the network, the network's own app included, declares it from them with
@@ -77,7 +80,7 @@ Each version is the `npm pack` tarball attached to its GitHub release. The repos
 so installing needs no token:
 
 ```sh
-npm install https://github.com/hugo-events/cdk-constructs/releases/download/v1.1.0/hugo-events-cdk-constructs-1.1.0.tgz
+npm install https://github.com/hugo-events/cdk-constructs/releases/download/v1.2.0/hugo-events-cdk-constructs-1.2.0.tgz
 ```
 
 The lockfile pins the tarball's integrity. To upgrade, install the next release's URL.
