@@ -49,7 +49,7 @@ export interface ProductNetworkProps {
  * IP, which the zone's private subnet leaves through. Outbound traffic of anything in the private
  * subnets therefore comes from three fixed addresses (`natGatewayPublicIps`), and each zone keeps
  * its way out when another zone fails. An S3 gateway endpoint keeps S3 traffic off the gateways,
- * and an SQS interface endpoint the workers' queue traffic, about half of what the gateways carried.
+ * and an SQS interface endpoint keeps queue traffic off them.
  *
  * Declared as L1 resources with fixed logical ids, so an existing network can be adopted by
  * `cdk import` (production's was made by hand) and a refactor never replaces it.
@@ -247,10 +247,8 @@ export class ProductNetwork extends Construct {
       "S3Endpoint",
     );
 
-    // SQS through the network instead of the gateways (QB-4497): the workers' polling was ~48% of
-    // the gateways' bytes, at $0.048/GB there against $0.01/GB here. Private DNS answers
-    // sqs.<region>.amazonaws.com, every queue URL's host, with the endpoint's addresses in each
-    // zone; the legacy <region>.queue.amazonaws.com is not covered and still leaves by the gateways.
+    // Private DNS answers sqs.<region>.amazonaws.com with the endpoint's addresses in each zone;
+    // the legacy <region>.queue.amazonaws.com is not covered and still leaves through the gateways.
     const sqsSecurityGroup = pin(
       new ec2.CfnSecurityGroup(this, "SqsEndpointSecurityGroup", {
         vpcId: vpc.ref,
@@ -275,6 +273,7 @@ export class ProductNetwork extends Construct {
         privateDnsEnabled: true,
         subnetIds: this.privateSubnetIds,
         securityGroupIds: [sqsSecurityGroup.attrGroupId],
+        tags: named("sqs-endpoint"),
       }),
       "SqsEndpoint",
     );

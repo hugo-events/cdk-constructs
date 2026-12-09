@@ -111,11 +111,10 @@ describe("ProductNetwork", () => {
       VpcId: { Ref: "NetworkVpc" },
       ServiceName: "com.amazonaws.eu-west-1.sqs",
       VpcEndpointType: "Interface",
-      // Private DNS makes sqs.eu-west-1.amazonaws.com, the host of every queue URL we use, resolve
-      // to the endpoint inside the network.
       PrivateDnsEnabled: true,
       SubnetIds: production.map(({ Z }) => ({ Ref: `NetworkPrivateSubnet${Z}` })),
       SecurityGroupIds: [{ "Fn::GetAtt": ["NetworkSqsEndpointSecurityGroup", "GroupId"] }],
+      Tags: [{ Key: "Name", Value: "test-sqs-endpoint" }],
     });
     const groups = template.findResources("AWS::EC2::SecurityGroup");
     expect(Object.keys(groups)).toEqual(["NetworkSqsEndpointSecurityGroup"]);
@@ -124,7 +123,6 @@ describe("ProductNetwork", () => {
     expect(group.SecurityGroupIngress).toEqual([
       { IpProtocol: "tcp", FromPort: 443, ToPort: 443, CidrIp: "172.31.0.0/16", Description: expect.any(String) },
     ]);
-    // The endpoint only answers: no rule lets anything out of it (CDK's own "no outbound" rule).
     expect(group.SecurityGroupEgress).toEqual([
       { IpProtocol: "icmp", FromPort: 252, ToPort: 86, CidrIp: "255.255.255.255/32", Description: expect.any(String) },
     ]);
